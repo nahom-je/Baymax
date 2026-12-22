@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 
-const VAULT_PATH = process.env.OBSIDIAN_VAULT_PATH || "C:/Users/hp/Documents/Nahom-Vault";
+import { VAULT_PATH, resolveVaultPath } from "@/lib/vault";
 
 export async function GET(request) {
   try {
@@ -21,7 +21,7 @@ export async function GET(request) {
       return NextResponse.json({ items });
     }
 
-    const fullPath = path.join(VAULT_PATH, relativePath);
+    const fullPath = resolveVaultPath(relativePath);
 
     if (!fs.existsSync(fullPath)) {
       return NextResponse.json({ error: "Path not found" }, { status: 404 });
@@ -42,7 +42,7 @@ export async function GET(request) {
       return NextResponse.json({ content, path: relativePath });
     }
   } catch (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: error.status || 500 });
   }
 }
 
@@ -54,7 +54,7 @@ export async function POST(request) {
       return NextResponse.json({ error: "Path and content are required" }, { status: 400 });
     }
 
-    const fullPath = path.join(VAULT_PATH, relativePath);
+    const fullPath = resolveVaultPath(relativePath);
     const dir = path.dirname(fullPath);
 
     if (!fs.existsSync(dir)) {
@@ -69,6 +69,6 @@ export async function POST(request) {
 
     return NextResponse.json({ success: true, path: relativePath });
   } catch (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: error.status || 500 });
   }
 }

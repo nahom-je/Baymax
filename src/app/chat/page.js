@@ -2,7 +2,14 @@
 import { useState, useRef, useEffect } from "react";
 import { Send, Mic, Paperclip, Volume2, VolumeX, PlusCircle } from "lucide-react";
 
-const GREETING = "Hey Nahi. Its Baymax, whats up? ❤️";
+const DEFAULT_GREETING = "Hey! It's Baymax, what's up? ❤️";
+
+const MODES = [
+  { value: "default", label: "Default" },
+  { value: "companion", label: "Companion" },
+  { value: "coding", label: "Coding" },
+  { value: "research", label: "Research" },
+];
 
 function BaymaxAvatar({ size = 44 }) {
   return (
@@ -60,7 +67,7 @@ function renderMarkdown(text) {
     .replace(/\n/g, "<br/>");
 }
 
-function MessageBubble({ message }) {
+function MessageBubble({ message, userInitial = "U", onConfirmAction, onCancelAction }) {
   const isUser = message.role === "user";
   return (
     <div className={`animate-fade-in-up`} style={{
@@ -90,6 +97,46 @@ function MessageBubble({ message }) {
                   />
                 )
               )}
+              {message.pendingAction && (
+                <div style={{
+                  marginTop: "6px",
+                  padding: "0.75rem",
+                  borderRadius: "12px",
+                  background: "var(--cream)",
+                  border: "1px solid var(--cream-dark)",
+                  fontSize: "0.85rem",
+                }}>
+                  {message.pendingAction.action === "send_email" && (
+                    <div style={{ marginBottom: "0.6rem" }}>
+                      <div><strong>To:</strong> {message.pendingAction.to}</div>
+                      <div><strong>Subject:</strong> {message.pendingAction.subject}</div>
+                      <div style={{ marginTop: "4px", whiteSpace: "pre-wrap", color: "var(--gray)" }}>{message.pendingAction.body}</div>
+                    </div>
+                  )}
+                  {message.pendingAction.action === "send_telegram" && (
+                    <div style={{ marginBottom: "0.6rem" }}>
+                      <div><strong>Chat ID:</strong> {message.pendingAction.chatId}</div>
+                      <div style={{ marginTop: "4px", whiteSpace: "pre-wrap", color: "var(--gray)" }}>{message.pendingAction.text}</div>
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: "8px" }}>
+                    <button
+                      onClick={() => onConfirmAction(message.id, message.pendingAction)}
+                      className="baymax-btn baymax-btn-primary"
+                      style={{ padding: "0.35rem 0.9rem", fontSize: "0.8rem" }}
+                    >
+                      Confirm &amp; Send
+                    </button>
+                    <button
+                      onClick={() => onCancelAction(message.id)}
+                      className="baymax-btn"
+                      style={{ padding: "0.35rem 0.9rem", fontSize: "0.8rem", background: "var(--white)", border: "1px solid var(--cream-dark)" }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -112,7 +159,7 @@ function MessageBubble({ message }) {
           alignItems: "center", justifyContent: "center",
           flexShrink: 0
         }}>
-          <span style={{ color: "white", fontSize: "0.9rem", fontWeight: 700 }}>N</span>
+          <span style={{ color: "white", fontSize: "0.9rem", fontWeight: 700 }}>{userInitial}</span>
         </div>
       )}
     </div>
@@ -120,7 +167,11 @@ function MessageBubble({ message }) {
 }
 
 export default function ChatPage() {
-  const [messages, setMessages] = useState([{ id: 1, role: "assistant", content: GREETING, timestamp: "" }]);
+  const [messages, setMessages] = useState([{ id: 1, role: "assistant", content: DEFAULT_GREETING, timestamp: "" }]);
+  const [assistantName, setAssistantName] = useState("Baymax");
+  const [greeting, setGreeting] = useState(DEFAULT_GREETING);
+  const [userInitial, setUserInitial] = useState("U");
+  const [mode, setMode] = useState("default");
   const [isMounted, setIsMounted] = useState(false);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
@@ -136,15 +187,37 @@ export default function ChatPage() {
 
   useEffect(() => {
     setIsMounted(true);
+    let activeGreeting = DEFAULT_GREETING;
+    fetch("/api/config")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.config) {
+          const cfg = data.config;
+          if (cfg.assistantName) setAssistantName(cfg.assistantName);
+          if (cfg.greetingMessage) {
+            activeGreeting = cfg.greetingMessage;
+            setGreeting(cfg.greetingMessage);
+          }
+          const initial = (cfg.user?.displayName || "U").trim().charAt(0).toUpperCase() || "U";
+          setUserInitial(initial);
+          setMessages((prev) =>
+            prev.length === 1 && prev[0].id === 1 && !localStorage.getItem("baymax_chat_history")
+              ? [{ id: 1, role: "assistant", content: activeGreeting, timestamp: formatTime(new Date()) }]
+              : prev
+          );
+        }
+      })
+      .catch(() => {});
+
     try {
       const saved = localStorage.getItem("baymax_chat_history");
       if (saved) {
         setMessages(JSON.parse(saved));
       } else {
-        setMessages([{ id: 1, role: "assistant", content: GREETING, timestamp: formatTime(new Date()) }]);
+        setMessages([{ id: 1, role: "assistant", content: activeGreeting, timestamp: formatTime(new Date()) }]);
       }
     } catch {
-      setMessages([{ id: 1, role: "assistant", content: GREETING, timestamp: formatTime(new Date()) }]);
+      setMessages([{ id: 1, role: "assistant", content: activeGreeting, timestamp: formatTime(new Date()) }]);
     }
   }, []);
 
@@ -212,7 +285,7 @@ export default function ChatPage() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: allMessages }),
+        body: JSON.stringify({ messages: allMessages, mode }),
       });
       const data = await res.json();
       
@@ -225,7 +298,13 @@ export default function ChatPage() {
 
       setMessages((prev) => prev.map((m) =>
         m.id === loadingMsg.id
-          ? { ...m, loading: false, content: data.content, timestamp: formatTime(new Date()) }
+          ? {
+              ...m,
+              loading: false,
+              content: data.content,
+              pendingAction: data.pendingAction || null,
+              timestamp: formatTime(new Date()),
+            }
           : m
       ));
       if (autoSpeak && data.content) {
@@ -250,8 +329,41 @@ export default function ChatPage() {
     }
   }
 
+  async function handleConfirmAction(msgId, action) {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, pendingAction: null, loading: true } : m))
+    );
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmAction: action }),
+      });
+      const data = await res.json();
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId ? { ...m, loading: false, content: data.content } : m
+        )
+      );
+    } catch {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId ? { ...m, loading: false, content: "Failed to execute action. ❤️" } : m
+        )
+      );
+    }
+  }
+
+  function handleCancelAction(msgId) {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msgId ? { ...m, pendingAction: null, content: "Action cancelled. 👍" } : m
+      )
+    );
+  }
+
   function startNewConversation() {
-    const initialMsg = [{ id: 1, role: "assistant", content: GREETING, timestamp: formatTime(new Date()) }];
+    const initialMsg = [{ id: 1, role: "assistant", content: greeting, timestamp: formatTime(new Date()) }];
     setMessages(initialMsg);
     localStorage.setItem("baymax_chat_history", JSON.stringify(initialMsg));
     setInput("");
@@ -304,14 +416,34 @@ export default function ChatPage() {
         </div>
         <div>
           <h1 style={{ fontSize: "1.4rem", fontWeight: 800, color: "var(--black)" }}>
-            Baymax
+            {assistantName}
           </h1>
           <p style={{ fontSize: "0.82rem", color: "var(--gray)", display: "flex", alignItems: "center", gap: "4px" }}>
             <span style={{ width: 8, height: 8, background: "#22c55e", borderRadius: "50%", display: "inline-block" }} />
-            Online — Your best friend and daily assistant
+            Online — Your personal assistant
           </p>
         </div>
-        <div style={{ marginLeft: "auto" }}>
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: "0.6rem" }}>
+          <select
+            value={mode}
+            onChange={(e) => setMode(e.target.value)}
+            title="Session Mode"
+            style={{
+              padding: "0.55rem 0.85rem",
+              borderRadius: "14px",
+              border: "1.5px solid var(--cream-dark)",
+              background: "var(--white)",
+              color: "var(--black)",
+              fontWeight: 700,
+              fontSize: "0.82rem",
+              cursor: "pointer",
+              outline: "none",
+            }}
+          >
+            {MODES.map((m) => (
+              <option key={m.value} value={m.value}>{m.label} Mode</option>
+            ))}
+          </select>
           <button 
             onClick={startNewConversation}
             style={{
@@ -343,7 +475,13 @@ export default function ChatPage() {
       {/* Messages */}
       <div style={{ flex: 1, overflowY: "auto", paddingRight: "0.5rem" }}>
         {messages.map((msg) => (
-          <MessageBubble key={msg.id} message={msg} />
+          <MessageBubble
+            key={msg.id}
+            message={msg}
+            userInitial={userInitial}
+            onConfirmAction={handleConfirmAction}
+            onCancelAction={handleCancelAction}
+          />
         ))}
         <div ref={bottomRef} />
       </div>
@@ -429,7 +567,7 @@ export default function ChatPage() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Message Baymax..."
+          placeholder={`Message ${assistantName}...`}
           rows={1}
           style={{
             flex: 1, border: "none", outline: "none",

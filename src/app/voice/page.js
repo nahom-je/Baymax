@@ -3,7 +3,7 @@ import { useState, useEffect, useRef } from "react";
 import { Mic, X, Settings, Volume2, Square } from "lucide-react";
 import Link from "next/link";
 
-const GREETING = "Hey Nahi. Its Baymax, whats up? ❤️";
+const DEFAULT_GREETING = "Hey! It's Baymax, what's up? ❤️";
 
 const VOICES = [
   { id: "pNInz6obpgmqEHC3fNo7", name: "Adam (Deep & Narrative)" },
@@ -17,18 +17,43 @@ export default function VoicePage() {
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [transcript, setTranscript] = useState("");
-  const [response, setResponse] = useState(GREETING);
+  const [response, setResponse] = useState(DEFAULT_GREETING);
   const [status, setStatus] = useState("Tap to start");
   const [showSettings, setShowSettings] = useState(false);
   const [voiceId, setVoiceId] = useState(VOICES[0].id);
 
   const recognitionRef = useRef(null);
   const synthRef = useRef(null);
+  const audioRef = useRef(null);
+  const historyRef = useRef([]);
+  const speakTextRef = useRef(null);
+  const handleVoiceCommandRef = useRef(null);
 
   useEffect(() => {
-    // Load preference
     const savedVoice = localStorage.getItem("baymax-voice-id");
-    if (savedVoice) setVoiceId(savedVoice);
+    let initialGreeting = DEFAULT_GREETING;
+
+    fetch("/api/config")
+      .then((res) => res.json())
+      .then((data) => {
+        if (savedVoice) {
+          setVoiceId(savedVoice);
+        } else if (data?.config?.voice?.voiceId) {
+          setVoiceId(data.config.voice.voiceId);
+        }
+        if (data?.config) {
+          if (data.config.greetingMessage) {
+            initialGreeting = data.config.greetingMessage;
+            setResponse(initialGreeting);
+          }
+          if (recognitionRef.current && data.config.user?.preferredLanguage === "am") {
+            recognitionRef.current.lang = "am-ET";
+          }
+        }
+      })
+      .catch(() => {
+        if (savedVoice) setVoiceId(savedVoice);
+      });
 
     if (typeof window !== "undefined") {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -47,7 +72,7 @@ export default function VoicePage() {
           const text = event.results[0][0].transcript;
           setTranscript(text);
           setStatus("Thinking...");
-          await handleVoiceCommand(text);
+          await handleVoiceCommandRef.current?.(text);
         };
 
         recognitionRef.current.onerror = (event) => {
@@ -64,23 +89,31 @@ export default function VoicePage() {
     }
 
     // Initial greeting
-    setTimeout(() => {
-      speakText(GREETING);
+    const timer = setTimeout(() => {
+      speakTextRef.current?.(initialGreeting);
     }, 500);
 
     return () => {
+      clearTimeout(timer);
       if (synthRef.current) synthRef.current.cancel();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
       if (recognitionRef.current) recognitionRef.current.stop();
     };
   }, []);
 
   const speakText = async (text) => {
     if (synthRef.current) synthRef.current.cancel();
-    
-    // Remove JSON actions AND Emojis from speech
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+
+    // Remove Emojis from speech
     const cleanText = text
-      .replace(/\{[\s\S]*\}/g, "") // Remove JSON
-      .replace(/([\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF])/g, "") // Remove Emojis
+      .replace(/([\u2700-\u27BF]|[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF])/g, "")
       .trim();
     setResponse(cleanText);
 
@@ -96,15 +129,18 @@ export default function VoicePage() {
         const audioBlob = await res.blob();
         const audioUrl = URL.createObjectURL(audioBlob);
         const audio = new Audio(audioUrl);
+        audioRef.current = audio;
         
         audio.onplay = () => setIsSpeaking(true);
         audio.onended = () => {
+          audioRef.current = null;
           setIsSpeaking(false);
           setStatus("Listening...");
           startListening();
           URL.revokeObjectURL(audioUrl);
         };
         audio.onerror = () => {
+          audioRef.current = null;
           console.error("Audio playback error, falling back...");
           handleBrowserSpeak(cleanText);
         };
@@ -133,7 +169,14 @@ export default function VoicePage() {
   const startListening = () => {
     if (isSpeaking) {
       if (window.speechSynthesis) window.speechSynthesis.cancel();
-      // If using Audio object, it's harder to stop but we can just let it finish.
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+    }
+    if (!recognitionRef.current) {
+      setStatus("Speech recognition not supported in this browser");
+      return;
     }
     try {
       recognitionRef.current.start();
@@ -144,6 +187,10 @@ export default function VoicePage() {
 
   const stopEverything = () => {
     if (synthRef.current) synthRef.current.cancel();
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
     if (recognitionRef.current) recognitionRef.current.stop();
     setIsListening(false);
     setIsSpeaking(false);
@@ -152,15 +199,19 @@ export default function VoicePage() {
 
   const handleVoiceCommand = async (text) => {
     try {
+      const nextHistory = [...historyRef.current, { role: "user", content: text }].slice(-20);
+      historyRef.current = nextHistory;
+
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: [{ role: "user", content: text }]
+          messages: nextHistory
         })
       });
       const data = await res.json();
       if (data.content) {
+        historyRef.current = [...historyRef.current, { role: "assistant", content: data.content }].slice(-20);
         speakText(data.content);
       }
     } catch (error) {
@@ -168,6 +219,10 @@ export default function VoicePage() {
       setStatus("Connection error");
     }
   };
+  useEffect(() => {
+    speakTextRef.current = speakText;
+    handleVoiceCommandRef.current = handleVoiceCommand;
+  });
 
   return (
     <div style={{

@@ -1,10 +1,20 @@
 import { NextResponse } from "next/server";
+import { getAssistantConfig } from "@/lib/config";
 
 export async function POST(request) {
   try {
     const { text, voiceId: clientVoiceId } = await request.json();
+    const config = getAssistantConfig();
     const apiKey = process.env.ELEVENLABS_API_KEY;
-    const voiceId = clientVoiceId || process.env.ELEVENLABS_VOICE_ID || "VR6AewrSTuXS7N6iVf6B"; 
+    const voiceId =
+      clientVoiceId ||
+      config.voice?.voiceId ||
+      process.env.ELEVENLABS_VOICE_ID ||
+      "VR6AewrSTuXS7N6iVf6B";
+    const modelId =
+      config.voice?.multilingual !== false
+        ? "eleven_multilingual_v2"
+        : "eleven_monolingual_v1"; 
 
     if (!apiKey) {
       console.warn("[ElevenLabs] API Key missing, falling back to browser synthesis");
@@ -27,7 +37,7 @@ export async function POST(request) {
         },
         body: JSON.stringify({
           text: cleanText,
-          model_id: "eleven_monolingual_v1",
+          model_id: modelId,
           voice_settings: {
             stability: 0.85, // More stable, smoother delivery
             similarity_boost: 0.8, // Clearer, more natural
